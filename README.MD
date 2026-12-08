@@ -2,7 +2,7 @@
 
 **Like MediaInfo, but for `.safetensors` files.**
 
-![](https://github.com/firecat94/TensorInfo/blob/a8b873b72c292291704228cccbdc062a0a4c6ca9/screenshot.png)
+![](https://github.com/firecat94/TensorInfo/blob/0d6b3368ff0404318daeac2f79934c1552a7feea/screenshot.png)
 
 A WIP Python-based tool to inspect tensor headers, data types, parameter counts, and embedded metadata to try to give you a clear, at-a-glance report of what a model says it is, and what its weights actually look like.
 
