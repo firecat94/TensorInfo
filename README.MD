@@ -2,6 +2,8 @@
 
 **Like MediaInfo, but for `.safetensors` files.**
 
+![](https://github.com/firecat94/TensorInfo/blob/a8b873b72c292291704228cccbdc062a0a4c6ca9/screenshot.png)
+
 A WIP Python-based tool to inspect tensor headers, data types, parameter counts, and embedded metadata to try to give you a clear, at-a-glance report of what a model says it is, and what its weights actually look like.
 
 ---
@@ -37,10 +39,6 @@ A WIP Python-based tool to inspect tensor headers, data types, parameter counts,
 
 ---
 
-## Screenshot
-
----
-
 ## Installation
 
 ### Option 1: Run Directly
@@ -69,4 +67,4 @@ No additional dependencies required!
 
 Inspired by [MediaInfo](https://mediaarea.net/en/MediaInfo) by **Atak_Snajpera** and **Zenitram**.
 
-Tensor categorization heuristics were developed through testing against a wide variety of safetensors files. If you encounter a model that's miscategorized or unrecognizable, feel free to report it with a link to the problematic safetensors file and I'll have a look when I get a chance.
+Tensor categorization heuristics were developed through testing against a wide variety of safetensors files. If you encounter a model that's miscategorized or unrecognizable, feel free to report it with a link to the problematic safetensors file and I'll have a look when I get a chance. If you're a developer, feel free to submit pull requests.

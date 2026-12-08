@@ -24,7 +24,7 @@ except ImportError:
 APP_VERSION = "1.0.13"
 WTFPL_URL = "http://www.wtfpl.net/"
 IS_WINDOWS = sys.platform == "win32" and winreg is not None
-APP_USER_MODEL_ID = "Anonymous.TensorInfo.Desktop"
+APP_USER_MODEL_ID = "Firecat.TensorInfo.Desktop"
 
 # Byte sizes for common safetensors dtypes
 DTYPE_SIZES = {
@@ -1544,7 +1544,7 @@ class SettingsDialog(tk.Toplevel):
         about_group.pack(fill=tk.X, pady=(0, 10))
 
         install_status = "Installed to AppData" if is_running_from_appdata() else "Not Installed"
-        ttk.Label(about_group, text=f"TensorInfo v{APP_VERSION} by Anonymous").pack(anchor=tk.W)
+        ttk.Label(about_group, text=f"TensorInfo v{APP_VERSION} by firecat").pack(anchor=tk.W)
         ttk.Label(about_group, text=install_status, style="Muted.TLabel").pack(anchor=tk.W, pady=(2, 0))
         ttk.Label(about_group, text="Inspired by MediaInfo by Atak_Snajpera and Zenitram").pack(anchor=tk.W, pady=(2, 0))
 
