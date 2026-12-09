@@ -9,6 +9,7 @@ import shutil
 import struct
 import subprocess
 import sys
+import time
 import tkinter as tk
 import webbrowser
 import zlib
@@ -21,7 +22,7 @@ try:
 except ImportError:
     winreg = None
 
-APP_VERSION = "1.0.13"
+APP_VERSION = "1.0.15"
 WTFPL_URL = "http://www.wtfpl.net/"
 IS_WINDOWS = sys.platform == "win32" and winreg is not None
 APP_USER_MODEL_ID = "Firecat.TensorInfo.Desktop"
@@ -133,6 +134,7 @@ CATEGORY_RULES = [
     ("text_encoders.t5xxl.", "T5-XXL Text Encoder"),
     ("text_encoders.llama.", "Llama Text Encoder"),
     ("text_encoders.gemma.", "Gemma Text Encoder"),
+    ("text_encoders.", "Text Encoder"),
     ("text_encoder.", "Text Encoder 1"),
     ("text_encoder_2.", "Text Encoder 2"),
     ("text_encoder_3.", "Text Encoder 3"),
@@ -196,6 +198,7 @@ BACKBONE_CATEGORIES = {
 }
 
 TEXT_ENCODER_CATEGORIES = {
+    "Text Encoder",
     "CLIP Text Encoder",
     "CLIP-L Text Encoder",
     "OpenCLIP-G Text Encoder",
@@ -830,6 +833,14 @@ def unregister_filetype():
             pass
 
 
+def _handle_remove_readonly(func, path, _exc_info):
+    try:
+        os.chmod(path, 0o700)
+        func(path)
+    except OSError:
+        pass
+
+
 def install_to_appdata(current_settings):
     dest_dir = appdata_dir()
     dest_dir.mkdir(parents=True, exist_ok=True)
@@ -855,9 +866,35 @@ def uninstall_from_appdata():
         if is_filetype_registered():
             unregister_filetype()
         remove_start_menu_shortcut()
+
     dest_dir = appdata_dir()
-    if dest_dir.exists():
-        shutil.rmtree(dest_dir, ignore_errors=True)
+    if not dest_dir.exists():
+        return
+
+    for attempt in range(4):
+        try:
+            shutil.rmtree(dest_dir, onerror=_handle_remove_readonly)
+            if not dest_dir.exists():
+                return
+        except OSError:
+            pass
+        time.sleep(0.1 * (attempt + 1))
+
+    if IS_WINDOWS and dest_dir.exists():
+        escaped_dir = str(dest_dir.resolve()).replace("'", "''")
+        ps_cmd = (
+            "Start-Sleep -Milliseconds 600; "
+            f"$p = '{escaped_dir}'; "
+            "if (Test-Path -LiteralPath $p) { Remove-Item -LiteralPath $p -Recurse -Force -ErrorAction SilentlyContinue }"
+        )
+        try:
+            subprocess.Popen(
+                ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", ps_cmd],
+                creationflags=subprocess.CREATE_NO_WINDOW | subprocess.DETACHED_PROCESS,
+                close_fds=True,
+            )
+        except OSError:
+            pass
 
 
 def is_windows_dark_mode():
@@ -1103,6 +1140,16 @@ def _has_hat_markers(tensor_names):
     return False
 
 
+def _has_lumina_family_markers(tensor_names, path_str=""):
+    lower_path = str(path_str or "").lower()
+    if any(token in lower_path for token in ("lumina", "nextdit", "next_dit", "anima")):
+        return True
+    for name in tensor_names:
+        if name.startswith(("noise_refiner.", "context_refiner.", "cap_embedder.")):
+            return True
+    return False
+
+
 def categorize_tensor(name, is_hat_upscaler=False):
     if any(marker in name for marker in LORA_MARKERS):
         lower = name.lower()
@@ -1164,12 +1211,22 @@ def _infer_text_encoder_subtype(cat_set, keys):
     return "Text Encoder"
 
 
-def infer_architecture(categories, metadata, total_params=0, total_bytes=0, global_dtypes=None, tensor_lines=None):
+def infer_architecture(
+    categories,
+    metadata,
+    total_params=0,
+    total_bytes=0,
+    global_dtypes=None,
+    tensor_lines=None,
+    filepath=None,
+):
     spec_arch = str(metadata.get("modelspec.architecture") or "").strip().lower()
     base_ver = str(metadata.get("ss_base_model_version") or "").strip().lower()
     dtypes = global_dtypes or {}
     cat_set = set(categories.keys())
     keys = " ".join(categories.keys())
+    tensor_names = [line.rsplit(" | ", 1)[-1] for line in (tensor_lines or [])]
+    has_lumina_family = _has_lumina_family_markers(tensor_names, filepath)
 
     if "anima/lora" in spec_arch or (base_ver == "anima" and "lora" in spec_arch):
         inferred = "Anima LoRA Adapter"
@@ -1222,10 +1279,12 @@ def infer_architecture(categories, metadata, total_params=0, total_bytes=0, glob
             and ("DiT / Transformer Layers" not in cat_set or has_upscaler_structure)
         )
 
+        u8_count = dtypes.get("U8", {}).get("count", 0) if isinstance(dtypes.get("U8"), dict) else 0
+        has_meaningful_u8 = u8_count >= 4
+
         if vae_bytes > 0 and not has_diffusion_backbone and total_bytes > 0 and (vae_bytes / total_bytes) >= 0.8:
             prefixes = set()
-            for line in (tensor_lines or []):
-                t_name = line.rsplit(" | ", 1)[-1]
+            for t_name in tensor_names:
                 if "." in t_name:
                     prefixes.add(t_name.split(".", 1)[0])
             if "bn" in prefixes:
@@ -1275,22 +1334,24 @@ def infer_architecture(categories, metadata, total_params=0, total_bytes=0, glob
             inferred = _infer_text_encoder_subtype(cat_set, keys)
         elif llm_bytes > 0 and not has_diffusion_backbone and total_bytes > 0 and (llm_bytes / total_bytes) >= 0.75:
             inferred = "LLM / Language Model"
-        elif "DiT / Transformer Layers" in keys and ("Text Embedder" in keys or ("I8" in dtypes or "U8" in dtypes)):
+        elif has_lumina_family or ("anima" in spec_arch or "anima" in base_ver):
+            inferred = "Lumina / Next-DiT / Anima Family"
+        elif "DiT / Transformer Layers" in keys and ("Text Embedder" in keys or ("I8" in dtypes or has_meaningful_u8)):
             if 3_500_000_000 <= total_params <= 7_500_000_000:
-                inferred = "MOSS Diffusion Model"
+                inferred = "MOSS / Quantized DiT Family"
             else:
                 inferred = "DiT / Transformer Backbone"
         elif "Flux / DiT Double Blocks" in keys or "DiT / MMDiT Transformer Backbone" in keys:
             inferred = "DiT / Flux / MMDiT Family"
         elif "Diffusion / Transformer Backbone (net.)" in keys:
-            if "U8" in dtypes and "BF16" in dtypes and 3_500_000_000 <= total_params <= 7_500_000_000:
-                inferred = "MOSS Diffusion Model"
+            if has_meaningful_u8 and "BF16" in dtypes and 3_500_000_000 <= total_params <= 7_500_000_000:
+                inferred = "MOSS / Quantized DiT Family"
             elif 1_500_000_000 <= total_params <= 3_500_000_000:
-                inferred = "Anima Diffusion Model"
+                inferred = "Lumina / Next-DiT / Anima Family"
             else:
                 inferred = "Diffusion Backbone (net.)"
-        elif "UNet / Diffusion Backbone (LDM)" in keys and "U8" in dtypes and "BF16" in dtypes and 3_500_000_000 <= total_params <= 7_500_000_000:
-            inferred = "MOSS Diffusion Model"
+        elif "UNet / Diffusion Backbone (LDM)" in keys and has_meaningful_u8 and "BF16" in dtypes and 3_500_000_000 <= total_params <= 7_500_000_000:
+            inferred = "MOSS / Quantized DiT Family"
         elif "OpenCLIP-G Text Encoder" in keys:
             inferred = "SDXL / Pony / Illustrious Family"
         elif "LoRA" in keys or "Diffusion Backbone / LoRA Weights" in keys or "LyCORIS" in keys or "DoRA Magnitude Scale" in cat_set:
@@ -1409,6 +1470,7 @@ def format_report(parsed, show_all_tensors=True):
         total_bytes=total_tensor_bytes,
         global_dtypes=global_dtypes,
         tensor_lines=parsed["tensor_lines"],
+        filepath=path,
     )
 
     lines = []
@@ -1582,9 +1644,15 @@ class SettingsDialog(tk.Toplevel):
     def _toggle_appdata(self):
         if is_installed_to_appdata():
             uninstall_from_appdata()
-            self.destroy()
-            if self.on_uninstalled:
-                self.on_uninstalled()
+            callback = self.on_uninstalled
+            try:
+                self.grab_release()
+            except Exception:
+                pass
+            if callback:
+                callback()
+            else:
+                self.destroy()
         else:
             form_vals = self._collect_form_values()
             dest_script = install_to_appdata(form_vals)
@@ -1796,6 +1864,7 @@ class TensorInfoApp:
         save_settings(self.settings)
 
     def _on_close(self):
+        self._cancel_hide_timer()
         if self._save_state_job is not None:
             self.root.after_cancel(self._save_state_job)
             self._save_state_job = None
@@ -1872,6 +1941,7 @@ class TensorInfoApp:
         self.root.title(f"TensorInfo - {filename}")
 
     def _relaunch_from_appdata(self, dest_script):
+        self._cancel_hide_timer()
         if self._save_state_job is not None:
             self.root.after_cancel(self._save_state_job)
             self._save_state_job = None
@@ -1883,6 +1953,7 @@ class TensorInfoApp:
         os._exit(0)
 
     def _exit_after_uninstall(self):
+        self._cancel_hide_timer()
         if self._save_state_job is not None:
             self.root.after_cancel(self._save_state_job)
             self._save_state_job = None
