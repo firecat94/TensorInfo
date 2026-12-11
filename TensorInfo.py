@@ -844,40 +844,130 @@ def install_to_appdata(current_settings):
     return dest_script
 
 
-def uninstall_from_appdata():
+def _try_remove_dir(target_dir, attempts=3):
+    for attempt in range(attempts):
+        try:
+            shutil.rmtree(target_dir, onerror=_handle_remove_readonly)
+            if not target_dir.exists():
+                return True
+        except OSError:
+            pass
+        if attempt + 1 < attempts:
+            time.sleep(0.08 * (attempt + 1))
+    return not target_dir.exists()
+
+
+def _restart_explorer_shell():
+    if not IS_WINDOWS:
+        return False
+    try:
+        subprocess.run(
+            ["taskkill", "/f", "/im", "explorer.exe"],
+            check=False,
+            creationflags=subprocess.CREATE_NO_WINDOW,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        time.sleep(0.35)
+        subprocess.Popen(
+            ["explorer.exe"],
+            creationflags=subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.DETACHED_PROCESS,
+            close_fds=True,
+        )
+        time.sleep(0.75)
+        return True
+    except OSError:
+        return False
+
+
+def _prompt_restart_explorer(parent_window=None):
+    owns_root = parent_window is None
+    if owns_root:
+        root = tk.Tk()
+        root.withdraw()
+        set_windows_app_user_model_id()
+        dark = is_windows_dark_mode()
+        palette = configure_ttk_theme(root, dark)
+        icon_photo = None
+        try:
+            icon_photo = build_tk_16x16_photo(root)
+            root.iconphoto(False, icon_photo)
+        except Exception:
+            pass
+    else:
+        root = parent_window
+        dark = is_windows_dark_mode()
+        palette = DARK_PALETTE if dark else LIGHT_PALETTE
+        icon_photo = None
+
+    dlg = ConfirmDialog(
+        root,
+        title="Finish TensorInfo Uninstall",
+        heading="Windows Explorer is locking the AppData folder",
+        body=(
+            "Explorer's icon or thumbnail cache still has an open handle on:\n"
+            f"{appdata_dir().resolve()}\n\n"
+            "Restart explorer.exe now so the remaining files can be deleted?"
+        ),
+        confirm_text="Restart Explorer",
+        cancel_text="Skip",
+        palette=palette,
+        dark=dark,
+        icon_photo=icon_photo,
+    )
+    root.wait_window(dlg)
+    result = dlg.result
+    if owns_root:
+        root.destroy()
+    return result
+
+
+def prepare_uninstall_shell():
     if IS_WINDOWS:
         if is_filetype_registered():
             unregister_filetype()
         remove_start_menu_shortcut()
 
+
+def spawn_detached_cleanup_worker():
+    # Copy current script to %TEMP% so the AppData copy can exit and be deleted cleanly
+    import tempfile
+    temp_worker = Path(tempfile.gettempdir()) / f"tensorinfo_cleanup_{os.getpid()}.py"
+    try:
+        shutil.copy2(Path(__file__).resolve(), temp_worker)
+        launch_script_detached(temp_worker, ["--cleanup-appdata"])
+        return True
+    except OSError:
+        return False
+
+
+def run_appdata_cleanup_worker():
+    dest_dir = appdata_dir()
+    if dest_dir.exists() and not _try_remove_dir(dest_dir, attempts=5):
+        if IS_WINDOWS and _prompt_restart_explorer(None):
+            _restart_explorer_shell()
+            _try_remove_dir(dest_dir, attempts=5)
+    try:
+        Path(__file__).resolve().unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def uninstall_from_appdata(parent_window=None):
+    prepare_uninstall_shell()
     dest_dir = appdata_dir()
     if not dest_dir.exists():
-        return
+        return True
 
-    for attempt in range(4):
-        try:
-            shutil.rmtree(dest_dir, onerror=_handle_remove_readonly)
-            if not dest_dir.exists():
-                return
-        except OSError:
-            pass
-        time.sleep(0.1 * (attempt + 1))
+    if _try_remove_dir(dest_dir, attempts=2):
+        return True
 
     if IS_WINDOWS and dest_dir.exists():
-        escaped_dir = str(dest_dir.resolve()).replace("'", "''")
-        ps_cmd = (
-            "Start-Sleep -Milliseconds 600; "
-            f"$p = '{escaped_dir}'; "
-            "if (Test-Path -LiteralPath $p) { Remove-Item -LiteralPath $p -Recurse -Force -ErrorAction SilentlyContinue }"
-        )
-        try:
-            subprocess.Popen(
-                ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", ps_cmd],
-                creationflags=subprocess.CREATE_NO_WINDOW | subprocess.DETACHED_PROCESS,
-                close_fds=True,
-            )
-        except OSError:
-            pass
+        if _prompt_restart_explorer(parent_window=parent_window):
+            _restart_explorer_shell()
+            _try_remove_dir(dest_dir, attempts=4)
+
+    return not dest_dir.exists()
 
 
 def is_windows_dark_mode():
@@ -1505,6 +1595,66 @@ def format_report(parsed, show_all_tensors=True):
     return "\n".join(lines), path.name
 
 
+class ConfirmDialog(tk.Toplevel):
+    def __init__(self, parent, title, heading, body, confirm_text, cancel_text, palette, dark, icon_photo=None, ico_path=None):
+        super().__init__(parent)
+        self.withdraw()
+        self.title(title)
+        self.transient(parent)
+        self.resizable(False, False)
+        self.result = False
+
+        self.configure(bg=palette["surface"])
+        if ico_path and Path(ico_path).is_file():
+            try:
+                self.iconbitmap(str(ico_path))
+            except Exception:
+                pass
+        elif icon_photo is not None:
+            try:
+                self.iconphoto(False, icon_photo)
+            except Exception:
+                pass
+
+        outer = ttk.Frame(self, padding=14)
+        outer.pack(fill=tk.BOTH, expand=True)
+
+        box = ttk.Labelframe(outer, text=heading, padding=12)
+        box.pack(fill=tk.BOTH, expand=True, pady=(0, 10))
+        ttk.Label(box, text=body, justify=tk.LEFT, wraplength=420).pack(anchor=tk.W)
+
+        btn_row = ttk.Frame(outer)
+        btn_row.pack(fill=tk.X)
+        ttk.Button(btn_row, text=cancel_text, command=self._cancel).pack(side=tk.RIGHT)
+        ttk.Button(btn_row, text=confirm_text, command=self._confirm).pack(side=tk.RIGHT, padx=(0, 6))
+
+        self.bind("<Return>", lambda _e: self._confirm())
+        self.bind("<Escape>", lambda _e: self._cancel())
+        self.protocol("WM_DELETE_WINDOW", self._cancel)
+
+        self.update_idletasks()
+        if parent.winfo_viewable():
+            px = parent.winfo_rootx() + (parent.winfo_width() - self.winfo_reqwidth()) // 2
+            py = parent.winfo_rooty() + (parent.winfo_height() - self.winfo_reqheight()) // 2
+        else:
+            px = (self.winfo_screenwidth() - self.winfo_reqwidth()) // 2
+            py = (self.winfo_screenheight() - self.winfo_reqheight()) // 2
+        self.geometry(f"+{max(0, px)}+{max(0, py)}")
+        apply_windows_titlebar_theme(self, dark)
+        apply_windows_app_icon(self, ico_path)
+        self.deiconify()
+        apply_windows_app_icon(self, ico_path)
+        self.grab_set()
+
+    def _confirm(self):
+        self.result = True
+        self.destroy()
+
+    def _cancel(self):
+        self.result = False
+        self.destroy()
+
+
 class SettingsDialog(tk.Toplevel):
     def __init__(self, parent, current_settings, fixed_fonts, palette, dark, on_apply, on_reset, on_installed, on_uninstalled, icon_photo=None, ico_path=None):
         super().__init__(parent)
@@ -1635,16 +1785,23 @@ class SettingsDialog(tk.Toplevel):
 
     def _toggle_appdata(self):
         if is_installed_to_appdata():
-            uninstall_from_appdata()
             callback = self.on_uninstalled
             try:
                 self.grab_release()
             except Exception:
                 pass
-            if callback:
-                callback()
-            else:
+            if is_running_from_appdata():
+                # Exit the running AppData instance first so its own file handles close immediately
+                prepare_uninstall_shell()
+                spawn_detached_cleanup_worker()
                 self.destroy()
+                if callback:
+                    callback()
+            else:
+                uninstall_from_appdata(parent_window=self)
+                self.destroy()
+                if callback:
+                    callback()
         else:
             form_vals = self._collect_form_values()
             dest_script = install_to_appdata(form_vals)
@@ -1949,7 +2106,8 @@ class TensorInfoApp:
         if self._save_state_job is not None:
             self.root.after_cancel(self._save_state_job)
             self._save_state_job = None
-        self.root.destroy()
+        self.root.quit()
+        os._exit(0)
 
     def open_settings(self):
         SettingsDialog(
@@ -2033,7 +2191,13 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="MediaInfo-style GUI inspector for .safetensors files.")
     parser.add_argument("file", nargs="?", help="Path to .safetensors file")
     parser.add_argument("--no-handoff", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--cleanup-appdata", action="store_true", help=argparse.SUPPRESS)
     args, unknown = parser.parse_known_args()
+
+    if args.cleanup_appdata:
+        run_appdata_cleanup_worker()
+        sys.exit(0)
+
     forwarded = [args.file] if args.file else []
     forwarded.extend(unknown)
 
