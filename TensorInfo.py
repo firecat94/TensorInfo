@@ -43,31 +43,75 @@ CATEGORY_RULES = [
     ("model.diffusion_model.", "UNet / Diffusion Backbone (LDM)"),
     ("diffusion_model.", "Diffusion Backbone / LoRA Weights"),
     ("transformer.", "DiT / MMDiT Transformer Backbone"),
+    ("model.double_layers.", "MMDiT Double Layers (AuraFlow / DiT)"),
+    ("model.single_layers.", "MMDiT Single Layers (AuraFlow / DiT)"),
+    ("model.double_blocks.", "Flux / DiT Double Blocks"),
+    ("model.single_blocks.", "Flux / DiT Single Blocks"),
+    ("model.joint_blocks.", "MMDiT Joint Blocks (SD3 / AuraFlow)"),
+    ("model.blocks.", "DiT / Video Transformer Blocks"),
+    ("single_stream_blocks.", "DiT Single-Stream Blocks (HiDream)"),
+    ("double_stream_blocks.", "DiT Double-Stream Blocks (HiDream)"),
+    ("transformer_blocks.", "DiT / Transformer Blocks (transformer_blocks.)"),
     ("double_blocks.", "Flux / DiT Double Blocks"),
     ("single_blocks.", "Flux / DiT Single Blocks"),
     ("joint_blocks.", "MMDiT Joint Blocks (SD3 / AuraFlow)"),
     ("blocks.", "DiT / Video Transformer Blocks (Wan / Hunyuan)"),
     ("net.", "Diffusion / Transformer Backbone (net.)"),
+    ("down_blocks.", "UNet / Diffusion Backbone (LDM)"),
+    ("mid_block.", "UNet / Diffusion Backbone (LDM)"),
+    ("up_blocks.", "UNet / Diffusion Backbone (LDM)"),
+    ("add_embedding.", "UNet / Diffusion Backbone (LDM)"),
+    ("encoder_hid_proj.", "UNet / Diffusion Backbone (LDM)"),
+    ("conv_in.", "UNet / Diffusion Backbone (LDM)"),
+    ("conv_out.", "UNet / Diffusion Backbone (LDM)"),
+    ("conv_norm_out.", "UNet / Diffusion Backbone (LDM)"),
+    ("model.noise_refiner.", "Lumina / DiT Noise Refiner"),
+    ("model.context_refiner.", "Lumina / DiT Context Refiner"),
     ("noise_refiner.", "Lumina / DiT Noise Refiner"),
     ("context_refiner.", "Lumina / DiT Context Refiner"),
+    ("model.x_embedder.", "DiT Patch / Input Embedder"),
+    ("model.t_embedder.", "DiT Timestep Embedder"),
+    ("model.y_embedder.", "DiT Class / Label Embedder"),
+    ("model.cap_embedder.", "DiT Caption Embedder"),
     ("x_embedder.", "DiT Patch / Input Embedder"),
     ("t_embedder.", "DiT Timestep Embedder"),
     ("y_embedder.", "DiT Class / Label Embedder"),
     ("cap_embedder.", "DiT Caption Embedder"),
+    ("p_embedder.", "Pool / Prompt Embedder"),
+    ("caption_projection.", "Caption Projection"),
+    ("distilled_guidance_layer.", "Guidance Distillation Layer"),
+    ("model.cond_seq_linear.", "DiT Conditioning Projection"),
+    ("model.init_x_linear.", "DiT Patch / Input Projection"),
+    ("model.final_linear.", "DiT Final Output Layer"),
+    ("model.final_layer.", "DiT Final Output Layer"),
+    ("model.modF.", "DiT Final Modulation Head"),
+    ("model.register_tokens", "DiT Register Tokens"),
     ("text_embedder.", "Text Embedder"),
     ("time_embedding.", "Time / Conditioning Embedding"),
+    ("time_text_embed.", "Time / Text Conditioning Embedder"),
     ("time_in.", "Flux / DiT Timestep Embedding"),
     ("vector_in.", "Flux / DiT Vector Conditioning"),
     ("txt_in.", "Flux / DiT Text Projection"),
     ("img_in.", "Flux / DiT Image Latent Projection"),
     ("guidance_in.", "Flux Guidance Distillation Embedding"),
     ("final_layer.", "DiT Final Output Layer"),
+    ("norm_out.", "Final Output Norm"),
+    ("proj_out.", "Final Output Projection"),
+    ("txt_norm.", "Text Conditioning Norm"),
+    ("txtfusion.", "Text Fusion Module"),
+    ("tproj.", "Timestep / Conditioning Projection"),
+    ("txtmlp.", "Text MLP Projection"),
+    ("tmlp.", "Timestep MLP Projection"),
     ("shared_block_modulation.", "Modulation / AdaLN Heads"),
     ("video_head_modulation.", "Modulation / AdaLN Heads"),
     ("video_embedder.", "Video / Patch Projection & Norm"),
     ("final_linear_video.", "Video / Patch Projection & Norm"),
     ("final_norm_video.", "Video / Patch Projection & Norm"),
     ("rope.", "RoPE Positional Embeddings"),
+    ("stage_1.", "Cascaded Diffusion Stage 1"),
+    ("stage_2.", "Cascaded Diffusion Stage 2"),
+    ("diffusion_head.", "Multimodal Diffusion Head"),
+    ("visual_decoder.", "Multimodal Visual Token Decoder"),
 
     # --- Diffusion Noise Schedules ---
     ("betas", "Diffusion Noise Schedule Buffers (1,000 Steps)"),
@@ -188,13 +232,23 @@ CATEGORY_RULES = [
     ("depth_head.", "Depth Estimation Head"),
 ]
 
+_SORTED_CATEGORY_RULES = sorted(CATEGORY_RULES, key=lambda item: len(item[0]), reverse=True)
+
 BACKBONE_CATEGORIES = {
     "UNet / Diffusion Backbone (LDM)",
     "Diffusion Backbone / LoRA Weights",
     "DiT / MMDiT Transformer Backbone",
+    "MMDiT Single Layers (AuraFlow / DiT)",
+    "MMDiT Double Layers (AuraFlow / DiT)",
+    "DiT Single-Stream Blocks (HiDream)",
+    "DiT Double-Stream Blocks (HiDream)",
+    "DiT / Transformer Blocks (transformer_blocks.)",
     "Flux / DiT Double Blocks",
     "Diffusion / Transformer Backbone (net.)",
+    "DiT / Video Transformer Blocks (Wan / Hunyuan)",
     "DiT / Transformer Layers",
+    "Cascaded Diffusion Stage 1",
+    "Cascaded Diffusion Stage 2",
 }
 
 TEXT_ENCODER_CATEGORIES = {
@@ -1165,7 +1219,7 @@ def categorize_tensor(name, is_hat_upscaler=False):
         if ".residual_group." in name:
             return "HAT Hybrid Attention Group (RHAG)"
 
-    for prefix, label in CATEGORY_RULES:
+    for prefix, label in _SORTED_CATEGORY_RULES:
         if name.startswith(prefix):
             return label
     if "." in name:
@@ -1228,6 +1282,18 @@ def infer_architecture(
     tensor_names = [line.rsplit(" | ", 1)[-1] for line in (tensor_lines or [])]
     has_lumina_family = _has_lumina_family_markers(tensor_names, filepath)
 
+    dit_mmdit_labels = (
+        "DiT / MMDiT Transformer Backbone",
+        "MMDiT Single Layers (AuraFlow / DiT)",
+        "MMDiT Double Layers (AuraFlow / DiT)",
+        "DiT Single-Stream Blocks (HiDream)",
+        "DiT Double-Stream Blocks (HiDream)",
+        "DiT / Transformer Blocks (transformer_blocks.)",
+        "Flux / DiT Double Blocks",
+        "DiT / Video Transformer Blocks (Wan / Hunyuan)",
+        "DiT / Transformer Layers",
+    )
+
     if "anima/lora" in spec_arch or (base_ver == "anima" and "lora" in spec_arch):
         inferred = "Anima LoRA Adapter"
     else:
@@ -1256,10 +1322,8 @@ def infer_architecture(
             k in keys
             for k in (
                 "UNet / Diffusion Backbone (LDM)",
-                "DiT / MMDiT Transformer Backbone",
-                "Flux / DiT Double Blocks",
                 "Diffusion / Transformer Backbone (net.)",
-                "DiT / Transformer Layers",
+                *dit_mmdit_labels,
             )
         )
         is_upscaler_candidate = (
@@ -1271,9 +1335,8 @@ def infer_architecture(
                 k in keys
                 for k in (
                     "UNet / Diffusion Backbone (LDM)",
-                    "DiT / MMDiT Transformer Backbone",
-                    "Flux / DiT Double Blocks",
                     "Diffusion / Transformer Backbone (net.)",
+                    *dit_mmdit_labels,
                 )
             )
             and ("DiT / Transformer Layers" not in cat_set or has_upscaler_structure)
@@ -1341,7 +1404,7 @@ def infer_architecture(
                 inferred = "MOSS / Quantized DiT Family"
             else:
                 inferred = "DiT / Transformer Backbone"
-        elif "Flux / DiT Double Blocks" in keys or "DiT / MMDiT Transformer Backbone" in keys:
+        elif any(label in keys for label in dit_mmdit_labels):
             inferred = "DiT / Flux / MMDiT Family"
         elif "Diffusion / Transformer Backbone (net.)" in keys:
             if has_meaningful_u8 and "BF16" in dtypes and 3_500_000_000 <= total_params <= 7_500_000_000:
