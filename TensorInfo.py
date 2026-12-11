@@ -398,28 +398,24 @@ def _hex_rgb(h):
     return (int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16))
 
 
+def _clamp01(v):
+    return 0.0 if v < 0.0 else (1.0 if v > 1.0 else v)
+
+
 def _lerp_rgb(c1, c2, t):
-    t = max(0.0, min(1.0, t))
-    return (
-        c1[0] + (c2[0] - c1[0]) * t,
-        c1[1] + (c2[1] - c1[1]) * t,
-        c1[2] + (c2[2] - c1[2]) * t,
-    )
+    t = _clamp01(t)
+    return tuple(c1[i] + (c2[i] - c1[i]) * t for i in range(3))
 
 
 def _grad_3stop(c0, c1, c2, t):
-    if t <= 0.5:
-        return _lerp_rgb(c0, c1, t * 2.0)
-    return _lerp_rgb(c1, c2, (t - 0.5) * 2.0)
+    return _lerp_rgb(c0, c1, t * 2.0) if t <= 0.5 else _lerp_rgb(c1, c2, (t - 0.5) * 2.0)
 
 
 def _dist_seg(px, py, ax, ay, bx, by):
     vx, vy = bx - ax, by - ay
-    wx, wy = px - ax, py - ay
     denom = vx * vx + vy * vy
-    u = 0.0 if denom == 0 else max(0.0, min(1.0, (wx * vx + wy * vy) / denom))
-    dx, dy = px - (ax + u * vx), py - (ay + u * vy)
-    return math.hypot(dx, dy)
+    u = _clamp01(((px - ax) * vx + (py - ay) * vy) / denom) if denom else 0.0
+    return math.hypot(px - (ax + u * vx), py - (ay + u * vy))
 
 
 def _cubic_bezier(p0, p1, p2, p3, steps=24):
@@ -427,9 +423,8 @@ def _cubic_bezier(p0, p1, p2, p3, steps=24):
     for i in range(steps + 1):
         t = i / steps
         mt = 1.0 - t
-        x = mt**3 * p0[0] + 3 * mt**2 * t * p1[0] + 3 * mt * t**2 * p2[0] + t**3 * p3[0]
-        y = mt**3 * p0[1] + 3 * mt**2 * t * p1[1] + 3 * mt * t**2 * p2[1] + t**3 * p3[1]
-        pts.append((x, y))
+        a, b, c, d = mt**3, 3 * mt**2 * t, 3 * mt * t**2, t**3
+        pts.append((a * p0[0] + b * p1[0] + c * p2[0] + d * p3[0], a * p0[1] + b * p1[1] + c * p2[1] + d * p3[1]))
     return pts
 
 
@@ -445,15 +440,8 @@ def _point_in_poly(px, py, poly):
 
 
 def _dist_poly_edge(px, py, poly):
-    best = 1e9
     n = len(poly)
-    for i in range(n):
-        x1, y1 = poly[i]
-        x2, y2 = poly[(i + 1) % n]
-        d = _dist_seg(px, py, x1, y1, x2, y2)
-        if d < best:
-            best = d
-    return best
+    return min(_dist_seg(px, py, poly[i][0], poly[i][1], poly[(i + 1) % n][0], poly[(i + 1) % n][1]) for i in range(n))
 
 
 def _dist_round_rect(px, py, rx, ry, rw, rh, radius):
@@ -469,46 +457,42 @@ def _composite_over(dst, sr, sg, sb, sa):
     out_a = sa + da * (1.0 - sa)
     if out_a <= 1e-9:
         return (0.0, 0.0, 0.0, 0.0)
-    out_r = (sr * sa + dr * da * (1.0 - sa)) / out_a
-    out_g = (sg * sa + dg * da * (1.0 - sa)) / out_a
-    out_b = (sb * sa + db * da * (1.0 - sa)) / out_a
-    return (out_r, out_g, out_b, out_a)
+    k = da * (1.0 - sa)
+    return (
+        (sr * sa + dr * k) / out_a,
+        (sg * sa + dg * k) / out_a,
+        (sb * sa + db * k) / out_a,
+        out_a,
+    )
 
 
 def _render_icon_rgba(size, supersample=False):
     scale = 2 if (supersample and size <= 64) else 1
-    w = size * scale
-    h = size * scale
+    w = h = size * scale
     s = w / 256.0
     b_steps = 24 if size >= 32 else 12
+    h_steps = max(8, b_steps // 2)
 
-    c_or0 = _hex_rgb("#FFB703")
-    c_or1 = _hex_rgb("#FB8500")
-    c_or2 = _hex_rgb("#E63946")
-    c_bl0 = _hex_rgb("#00B4D8")
-    c_bl1 = _hex_rgb("#0077B6")
-    c_bl2 = _hex_rgb("#1D3557")
+    c_or0, c_or1, c_or2 = _hex_rgb("#FFB703"), _hex_rgb("#FB8500"), _hex_rgb("#E63946")
+    c_bl0, c_bl1, c_bl2 = _hex_rgb("#00B4D8"), _hex_rgb("#0077B6"), _hex_rgb("#1D3557")
     c_shd = _hex_rgb("#0A192F")
 
     diamonds = [
         [(108 * s, 102 * s), (184 * s, 146 * s), (108 * s, 190 * s), (32 * s, 146 * s)],
         [(108 * s, 38 * s), (184 * s, 82 * s), (108 * s, 126 * s), (32 * s, 82 * s)],
     ]
-    half_stroke = 7.5 * s
-    aa = 1.0
+    bubble_poly = (
+        _cubic_bezier((182 * s, 128 * s), (211.823 * s, 128 * s), (236 * s, 150.386 * s), (236 * s, 178 * s), b_steps)
+        + _cubic_bezier((236 * s, 178 * s), (236 * s, 205.614 * s), (211.823 * s, 228 * s), (182 * s, 228 * s), b_steps)
+        + _cubic_bezier((182 * s, 228 * s), (172.64 * s, 228 * s), (163.84 * s, 225.79 * s), (156.18 * s, 221.91 * s), h_steps)
+        + [(134 * s, 230 * s), (141.65 * s, 209.42 * s)]
+        + _cubic_bezier((141.65 * s, 209.42 * s), (133.15 * s, 200.78 * s), (128 * s, 189.91 * s), (128 * s, 178 * s), h_steps)
+        + _cubic_bezier((128 * s, 178 * s), (128 * s, 150.386 * s), (152.177 * s, 128 * s), (182 * s, 128 * s), b_steps)
+    )
 
-    bubble_poly = []
-    bubble_poly.extend(_cubic_bezier((182 * s, 128 * s), (211.823 * s, 128 * s), (236 * s, 150.386 * s), (236 * s, 178 * s), b_steps))
-    bubble_poly.extend(_cubic_bezier((236 * s, 178 * s), (236 * s, 205.614 * s), (211.823 * s, 228 * s), (182 * s, 228 * s), b_steps))
-    bubble_poly.extend(_cubic_bezier((182 * s, 228 * s), (172.64 * s, 228 * s), (163.84 * s, 225.79 * s), (156.18 * s, 221.91 * s), max(8, b_steps // 2)))
-    bubble_poly.append((134 * s, 230 * s))
-    bubble_poly.append((141.65 * s, 209.42 * s))
-    bubble_poly.extend(_cubic_bezier((141.65 * s, 209.42 * s), (133.15 * s, 200.78 * s), (128 * s, 189.91 * s), (128 * s, 178 * s), max(8, b_steps // 2)))
-    bubble_poly.extend(_cubic_bezier((128 * s, 178 * s), (128 * s, 150.386 * s), (152.177 * s, 128 * s), (182 * s, 128 * s), b_steps))
-
+    half_stroke, aa = 7.5 * s, 1.0
+    blur_r, b_stroke_r = max(1.0, 6.0 * s), 3.0 * s
     buf = [[(0.0, 0.0, 0.0, 0.0)] * w for _ in range(h)]
-    blur_r = max(1.0, 6.0 * s)
-    b_stroke_r = 3.0 * s
 
     for y in range(h):
         py = y + 0.5
@@ -517,46 +501,32 @@ def _render_icon_rgba(size, supersample=False):
             col = buf[y][x]
 
             for poly in diamonds:
-                inside = _point_in_poly(px, py, poly)
-                edge_d = _dist_poly_edge(px, py, poly)
-                t_grad = max(0.0, min(1.0, ((px - 28 * s) + (py - 24 * s)) / (320 * s)))
-                gr, gg, gb = _grad_3stop(c_or0, c_or1, c_or2, t_grad)
-
-                if inside:
+                gr, gg, gb = _grad_3stop(c_or0, c_or1, c_or2, _clamp01(((px - 28 * s) + (py - 24 * s)) / (320 * s)))
+                if _point_in_poly(px, py, poly):
                     col = _composite_over(col, gr, gg, gb, 0.12)
-                stroke_cov = max(0.0, min(1.0, (half_stroke + aa * 0.5 - edge_d) / aa))
+                stroke_cov = _clamp01(half_stroke + 0.5 * aa - _dist_poly_edge(px, py, poly))
                 if stroke_cov > 0.0:
                     col = _composite_over(col, gr, gg, gb, stroke_cov)
 
-            sh_py = py - 4 * s
-            sh_in = _point_in_poly(px, sh_py, bubble_poly)
-            sh_ed = _dist_poly_edge(px, sh_py, bubble_poly)
-            if sh_in:
-                sh_a = 0.28
-            else:
-                sh_a = 0.28 * max(0.0, 1.0 - (sh_ed / blur_r)) ** 1.6
+            sh_ed = _dist_poly_edge(px, py - 4 * s, bubble_poly)
+            sh_a = 0.28 if _point_in_poly(px, py - 4 * s, bubble_poly) else 0.28 * (max(0.0, 1.0 - sh_ed / blur_r) ** 1.6)
             if sh_a > 0.002:
                 col = _composite_over(col, c_shd[0], c_shd[1], c_shd[2], sh_a)
 
-            b_in = _point_in_poly(px, py, bubble_poly)
-            b_ed = _dist_poly_edge(px, py, bubble_poly)
-            if b_in or b_ed <= b_stroke_r + aa * 0.5:
-                t_b = max(0.0, min(1.0, ((px - 128 * s) + (py - 128 * s)) / (216 * s)))
-                br, bg_c, bb = _grad_3stop(c_bl0, c_bl1, c_bl2, t_b)
-                if b_in and b_ed > b_stroke_r + aa * 0.5:
+            b_in, b_ed = _point_in_poly(px, py, bubble_poly), _dist_poly_edge(px, py, bubble_poly)
+            w_edge = b_stroke_r + 0.5 * aa
+            if b_in or b_ed <= w_edge:
+                if b_in:
+                    br, bg_c, bb = _grad_3stop(c_bl0, c_bl1, c_bl2, _clamp01(((px - 128 * s) + (py - 128 * s)) / (216 * s)))
                     col = _composite_over(col, br, bg_c, bb, 1.0)
-                elif b_in:
-                    w_cov = max(0.0, min(1.0, (b_stroke_r + aa * 0.5 - b_ed) / aa))
-                    col = _composite_over(col, br, bg_c, bb, 1.0)
-                    col = _composite_over(col, 255.0, 255.0, 255.0, w_cov)
-                else:
-                    w_cov = max(0.0, min(1.0, (b_stroke_r + aa * 0.5 - b_ed) / aa))
-                    col = _composite_over(col, 255.0, 255.0, 255.0, w_cov)
+                if b_ed <= w_edge:
+                    col = _composite_over(col, 255.0, 255.0, 255.0, _clamp01(w_edge - b_ed))
 
-            dot_d = math.hypot(px - 182 * s, py - 157 * s) - 6.5 * s
-            pill_d = _dist_round_rect(px, py, 176 * s, 171 * s, 12 * s, 31 * s, 6.0 * s)
-            glyph_d = min(dot_d, pill_d)
-            g_cov = max(0.0, min(1.0, (0.5 * aa - glyph_d) / aa))
+            glyph_d = min(
+                math.hypot(px - 182 * s, py - 157 * s) - 6.5 * s,
+                _dist_round_rect(px, py, 176 * s, 171 * s, 12 * s, 31 * s, 6.0 * s),
+            )
+            g_cov = _clamp01(0.5 * aa - glyph_d)
             if g_cov > 0.0:
                 col = _composite_over(col, 255.0, 255.0, 255.0, g_cov)
 
@@ -564,92 +534,61 @@ def _render_icon_rgba(size, supersample=False):
 
     out = bytearray(size * size * 4)
     idx = 0
-    if scale == 1:
-        for y in range(size):
-            for x in range(size):
-                r, g, b, a = buf[y][x]
-                out[idx:idx + 4] = bytes((
-                    max(0, min(255, int(round(r)))),
-                    max(0, min(255, int(round(g)))),
-                    max(0, min(255, int(round(b)))),
-                    max(0, min(255, int(round(a * 255.0)))),
-                ))
-                idx += 4
-        return bytes(out)
-
     for y in range(size):
         for x in range(size):
-            c00 = buf[y * 2][x * 2]
-            c01 = buf[y * 2][x * 2 + 1]
-            c10 = buf[y * 2 + 1][x * 2]
-            c11 = buf[y * 2 + 1][x * 2 + 1]
-            out[idx:idx + 4] = bytes((
-                max(0, min(255, int(round((c00[0] + c01[0] + c10[0] + c11[0]) * 0.25)))),
-                max(0, min(255, int(round((c00[1] + c01[1] + c10[1] + c11[1]) * 0.25)))),
-                max(0, min(255, int(round((c00[2] + c01[2] + c10[2] + c11[2]) * 0.25)))),
-                max(0, min(255, int(round((c00[3] + c01[3] + c10[3] + c11[3]) * 255.0 * 0.25)))),
-            ))
+            if scale == 1:
+                r, g, b, a = buf[y][x]
+                a *= 255.0
+            else:
+                cells = (buf[y * 2][x * 2], buf[y * 2][x * 2 + 1], buf[y * 2 + 1][x * 2], buf[y * 2 + 1][x * 2 + 1])
+                r = sum(c[0] for c in cells) * 0.25
+                g = sum(c[1] for c in cells) * 0.25
+                b = sum(c[2] for c in cells) * 0.25
+                a = sum(c[3] for c in cells) * 63.75
+            out[idx:idx + 4] = bytes(max(0, min(255, int(round(v)))) for v in (r, g, b, a))
             idx += 4
     return bytes(out)
 
 
 def _encode_png_rgba(width, height, rgba_bytes):
     def _chunk(tag, payload):
-        crc = zlib.crc32(tag + payload) & 0xFFFFFFFF
-        return struct.pack(">I", len(payload)) + tag + payload + struct.pack(">I", crc)
+        return struct.pack(">I", len(payload)) + tag + payload + struct.pack(">I", zlib.crc32(tag + payload) & 0xFFFFFFFF)
 
-    raw_rows = bytearray()
     stride = width * 4
-    for y in range(height):
-        raw_rows.append(0)
-        row_start = y * stride
-        raw_rows.extend(rgba_bytes[row_start:row_start + stride])
-
+    raw = b"".join(b"\x00" + rgba_bytes[y * stride:(y + 1) * stride] for y in range(height))
     ihdr = struct.pack(">IIBBBBB", width, height, 8, 6, 0, 0, 0)
-    idat = zlib.compress(bytes(raw_rows), level=6)
-    return b"\x89PNG\r\n\x1a\n" + _chunk(b"IHDR", ihdr) + _chunk(b"IDAT", idat) + _chunk(b"IEND", b"")
+    return b"\x89PNG\r\n\x1a\n" + _chunk(b"IHDR", ihdr) + _chunk(b"IDAT", zlib.compress(raw, level=6)) + _chunk(b"IEND", b"")
 
 
 def build_tk_16x16_photo(root):
-    rgba = _render_icon_rgba(16, supersample=False)
-    png_data = _encode_png_rgba(16, 16, rgba)
+    png_data = _encode_png_rgba(16, 16, _render_icon_rgba(16, supersample=False))
     return tk.PhotoImage(master=root, data=base64.b64encode(png_data).decode("ascii"))
 
 
 def write_ico_file(ico_path):
     if not ico_path:
         return None
-    sizes = (256, 48, 32, 16)
-    png_entries = []
-    for sz in sizes:
-        rgba = _render_icon_rgba(sz, supersample=(sz <= 48))
-        png_entries.append((sz, _encode_png_rgba(sz, sz, rgba)))
-
-    header = struct.pack("<HHH", 0, 1, len(png_entries))
-    offset = 6 + 16 * len(png_entries)
-    dir_entries = bytearray()
-    blobs = bytearray()
-
-    for sz, png_data in png_entries:
-        w_byte = 0 if sz >= 256 else sz
-        h_byte = 0 if sz >= 256 else sz
-        dir_entries.extend(struct.pack("<BBBBHHII", w_byte, h_byte, 0, 0, 1, 32, len(png_data), offset))
-        blobs.extend(png_data)
+    entries = [(sz, _encode_png_rgba(sz, sz, _render_icon_rgba(sz, supersample=(sz <= 48)))) for sz in (256, 48, 32, 16)]
+    header = struct.pack("<HHH", 0, 1, len(entries))
+    offset = 6 + 16 * len(entries)
+    dir_buf, blob_buf = bytearray(), bytearray()
+    for sz, png_data in entries:
+        dim = 0 if sz >= 256 else sz
+        dir_buf.extend(struct.pack("<BBBBHHII", dim, dim, 0, 0, 1, 32, len(png_data), offset))
+        blob_buf.extend(png_data)
         offset += len(png_data)
-
     target = Path(ico_path)
     target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_bytes(header + bytes(dir_entries) + bytes(blobs))
+    target.write_bytes(header + bytes(dir_buf) + bytes(blob_buf))
     return target
 
 
 def set_windows_app_user_model_id(app_id=APP_USER_MODEL_ID):
-    if not IS_WINDOWS:
-        return
-    try:
-        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(str(app_id))
-    except Exception:
-        pass
+    if IS_WINDOWS:
+        try:
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(str(app_id))
+        except Exception:
+            pass
 
 
 def ensure_appdata_ico_file():
@@ -675,24 +614,11 @@ def apply_windows_app_icon(window, ico_path):
         hwnd = ctypes.windll.user32.GetParent(window.winfo_id()) or window.winfo_id()
         if not hwnd:
             return
-
-        image_icon = 1
-        lr_loadfromfile = 0x00000010
-        wm_seticon = 0x0080
-        icon_small = 0
-        icon_big = 1
-
-        hicon_big = ctypes.windll.user32.LoadImageW(
-            None, str(ico_file.resolve()), image_icon, 0, 0, lr_loadfromfile
-        )
-        hicon_small = ctypes.windll.user32.LoadImageW(
-            None, str(ico_file.resolve()), image_icon, 16, 16, lr_loadfromfile
-        )
-
-        if hicon_big:
-            ctypes.windll.user32.SendMessageW(hwnd, wm_seticon, icon_big, hicon_big)
-        if hicon_small:
-            ctypes.windll.user32.SendMessageW(hwnd, wm_seticon, icon_small, hicon_small)
+        path_str = str(ico_file.resolve())
+        for icon_type, sz in ((1, 0), (0, 16)):  # IMAGE_ICON, ICON_BIG / ICON_SMALL
+            hicon = ctypes.windll.user32.LoadImageW(None, path_str, 1, sz, sz, 0x00000010)
+            if hicon:
+                ctypes.windll.user32.SendMessageW(hwnd, 0x0080, icon_type, hicon)
     except Exception:
         pass
 
